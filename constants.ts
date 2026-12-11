@@ -147,14 +147,14 @@ export const PROJECTS: Project[] = [
     name: "IditiSMP",
     role: "Network Developer",
     description: "Configuration and Optimization",
-    status: ProjectStatus.PAST,
+    status: ProjectStatus.CURRENT,
     category: ProjectCategory.MINECRAFT,
   },
   {
     name: "JollySMP",
     role: "Network Developer",
     description: "Configuration and Optimization",
-    status: ProjectStatus.PAST,
+    status: ProjectStatus.CURRENT,
     category: ProjectCategory.MINECRAFT,
   },
   {
