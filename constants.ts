@@ -144,6 +144,20 @@ export const PROJECTS: Project[] = [
     logo: "/lux.png"
   },
   {
+    name: "IditiSMP",
+    role: "Network Developer",
+    description: "Configuration and Optimization",
+    status: ProjectStatus.PAST,
+    category: ProjectCategory.MINECRAFT,
+  },
+  {
+    name: "JollySMP",
+    role: "Network Developer",
+    description: "Configuration and Optimization",
+    status: ProjectStatus.PAST,
+    category: ProjectCategory.MINECRAFT,
+  },
+  {
     name: "ZetrexMC",
     role: "Developer",
     description: "Server Setups or Configurations",
@@ -155,7 +169,7 @@ export const PROJECTS: Project[] = [
     name: "Unstable Network",
     role: "Developer",
     description: "Configuration and Optimization",
-    status: ProjectStatus.CURRENT,
+    status: ProjectStatus.PAST,
     category: ProjectCategory.MINECRAFT,
     logo: "/unstable.png"
   },
@@ -203,7 +217,7 @@ export const PROJECTS: Project[] = [
     name: "MythMC",
     role: "Developer",
     description: "Development and system configuration.",
-    status: ProjectStatus.CURRENT,
+    status: ProjectStatus.PAST,
     category: ProjectCategory.MINECRAFT,
     logo: "/myth.png"
   },
