@@ -1,0 +1,30 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body {
+  background-color: #000000;
+  color: #ededed;
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: rgba(255,255,255,0.18); color: #fff; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #262626; border-radius: 8px; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { scrollbar-width: none; }
+input, textarea, select { color-scheme: dark; }
+
+@keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.fade-up { animation: fadeUp .45s ease-out both; }
+@keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.pop { animation: pop .25s cubic-bezier(.2,.8,.2,1) both; }
+@keyframes shake { 10%, 90% { transform: translateX(-1px); } 20%, 80% { transform: translateX(2px); } 30%, 50%, 70% { transform: translateX(-4px); } 40%, 60% { transform: translateX(4px); } }
+.shake { animation: shake .4s both; }
+
+@media print {
+  nav, footer, .print\:hidden { display: none !important; }
+  * { color: #000 !important; background: transparent !important; border-color: #ccc !important; box-shadow: none !important; }
+  main { padding-top: 0 !important; }
+}

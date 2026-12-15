@@ -1,8 +1,6 @@
 {
   "rewrites": [
-    {
-      "source": "/(.*)",
-      "destination": "/index.html"
-    }
+    { "source": "/i/:id", "destination": "/api/img?id=:id" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
   ]
 }

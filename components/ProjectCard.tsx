@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
-import { Project, ProjectStatus } from '../types';
+import { SiteProject } from '../lib/site';
 import { ExternalLink, Copy, Check } from 'lucide-react';
 
 interface ProjectCardProps {
-  project: Project;
+  project: SiteProject;
 }
 
 const btn = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line text-muted hover:text-ink hover:bg-white/5 text-xs font-medium transition-colors";
 
 export const ProjectCard: React.FC<ProjectCardProps> = ({ project }) => {
-  const isPast = project.status === ProjectStatus.PAST;
+  const isPast = project.status === 'past';
   const [copied, setCopied] = useState(false);
 
   const handleCopy = (ip: string) => {
