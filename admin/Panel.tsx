@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { NavLink, Route, Routes, useNavigate, Link } from 'react-router-dom';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NavLink, Route, Routes, useLocation, useNavigate, Link } from 'react-router-dom';
 import {
-  LayoutDashboard, FileSignature, FolderKanban, Star, Images, Sparkles, Home, Scale, ImageUp, ExternalLink, LogOut, Loader2,
+  LayoutDashboard, FileSignature, FolderKanban, Star, Images, Sparkles, Home, Scale, ImageUp, ExternalLink, LogOut, Loader2, Boxes,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { SiteContent, useSite, withDefaults } from '../lib/site';
@@ -18,8 +18,11 @@ import { SiteAdmin } from './SiteSettings';
 import { LegalAdmin } from './Legal';
 import { ImagesAdmin } from './ImagesLibrary';
 
+const Workspaces = lazy(() => import('./workspaces'));
+
 const NAV = [
   { to: '/panel', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/panel/workspaces', label: 'Workspaces', icon: Boxes },
   { to: '/panel/agreements', label: 'Agreements', icon: FileSignature },
   { to: '/panel/projects', label: 'Projects', icon: FolderKanban },
   { to: '/panel/reviews', label: 'Reviews', icon: Star },
@@ -31,7 +34,11 @@ const NAV = [
 ];
 
 const PanelInner: React.FC = () => {
-  const navigate = useNavigate();
+  const navigateNow = useNavigate();
+  const navigateRef = useRef(navigateNow);
+  navigateRef.current = navigateNow;
+  const navigate = useCallback((to: string, opts?: { replace?: boolean }) => navigateRef.current(to, opts), []);
+  const inWorkspace = /^\/panel\/workspaces\/./.test(useLocation().pathname);
   const toast = useToast();
   const site = useSite();
   const [phase, setPhase] = useState<'checking' | 'ready'>('checking');
@@ -194,9 +201,10 @@ const PanelInner: React.FC = () => {
         </div>
 
         <main className="md:pl-60">
-          <div className="max-w-5xl mx-auto px-4 md:px-8 py-8 md:py-12 pb-32">
+          <div className={`${inWorkspace ? 'max-w-[1500px]' : 'max-w-5xl'} mx-auto px-4 md:px-8 py-8 md:py-12 pb-32`}>
             <Routes>
               <Route index element={<Overview />} />
+              <Route path="workspaces/*" element={<Suspense fallback={<div className="h-64 rounded-2xl bg-surface animate-pulse" />}><Workspaces /></Suspense>} />
               <Route path="agreements" element={<AgreementsList />} />
               <Route path="agreements/new" element={<AgreementEditor />} />
               <Route path="agreements/:slug" element={<AgreementEditor />} />

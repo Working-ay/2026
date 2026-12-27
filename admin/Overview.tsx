@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  FileSignature, FolderKanban, Star, ImageUp, Plus, Eye, EyeOff, Check, X, LogIn, Pencil, ArrowRight, Copy, Activity,
+  FileSignature, FolderKanban, Star, ImageUp, Plus, Eye, EyeOff, Check, X, LogIn, Pencil, ArrowRight, Copy, Activity, Boxes,
 } from 'lucide-react';
 import { api, timeAgo, siteOrigin, prettyLink } from '../lib/api';
 import { effectiveStatus } from '../lib/agreements';
@@ -18,6 +18,7 @@ const ICONS: Record<string, React.ElementType> = {
   content: Pencil,
   agreement: FileSignature,
   image: ImageUp,
+  workspace: Boxes,
 };
 
 const greeting = () => {
@@ -71,6 +72,9 @@ export const Overview: React.FC = () => {
       <div className="mt-8 flex flex-wrap gap-2">
         <Link to="/panel/agreements/new" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-ink text-bg text-sm font-medium hover:bg-white transition-colors">
           <Plus size={15} /> New agreement
+        </Link>
+        <Link to="/panel/workspaces" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-line bg-surface text-sm hover:bg-white/[0.06] transition-colors">
+          <Boxes size={15} /> Workspaces
         </Link>
         <Link to="/panel/projects?new=1" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-line bg-surface text-sm hover:bg-white/[0.06] transition-colors">
           <FolderKanban size={15} /> Add project

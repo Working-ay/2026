@@ -30,12 +30,21 @@ After that first save, edit everything from the panel. `constants.ts` only holds
 
 - **Overview**: greeting, stats, agreements waiting on a reply, recent activity, commissions badge switch
 - **Agreements**: write terms for a client (or let it write them for you), get a link like `/tjox`, see when they open it, and see their signature when they accept
+- **Workspaces**: one page per server with everything its domain shows, a live log, plugin code and builds, notes and tasks
 - **Projects, Reviews, Gallery, Skills**: add, edit, reorder, hide or delete
 - **Home & notices**: home page text, contact links, the `/imp` notices
 - **Terms & privacy**: edit `/tos` and `/privacy`
 - **Image links**: upload or paste a screenshot and get a short link on your own domain
 
 Press **Ctrl + S** in the panel to save.
+
+## Workspaces
+
+Everything on a workspace's Overview comes from the server's domain alone: status, players, version, MOTD, DNS records, hosting network, website, SSL and domain expiry. Nothing connects to your panel; the panel link is only a shortcut.
+
+**Live log.** Records joins and leaves, player counts, going online or offline, and version, MOTD and DNS changes. It records while a workspace or the workspace list is open in a browser. Names only show when the server shares its full player list.
+
+**Plugin code.** The Code tab uses a GitHub token with the `repo` and `workflow` permissions, stored encrypted. Commits go to GitHub and GitHub Actions builds the jar for you to download. The encryption comes from `ENCRYPTION_KEY` if you set it, otherwise from `ADMIN_PASSWORD`.
 
 ## Changing the password
 
