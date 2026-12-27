@@ -1,13 +1,15 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, ChevronRight, Download, ExternalLink, FilePlus, Folder, GitCommitHorizontal, Github, Hammer, Loader2, Pencil, Plus, RefreshCw, Trash2, Undo2, X } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AArrowDown, AArrowUp, ArrowLeft, Check, ChevronRight, Download, ExternalLink, FilePlus, FileSearch, Folder, GitCommitHorizontal, Github, Hammer, Loader2, Map as MapIcon, Maximize2, Minimize2, PanelBottom, PanelLeft, Pencil, Plus, RefreshCw, Trash2, Undo2, WrapText, X } from 'lucide-react';
 import { ApiError, timeAgo } from '../../lib/api';
 import { WorkspaceRepo, bytes, call } from '../../lib/workspaces';
 import { usePanel } from '../context';
 import { Badge, Button, Card, ConfirmButton, Field, IconButton, Input, Segmented, TextArea, useToast } from '../ui';
 import { OpenFile, buffers, changed, getScope, useBuffers } from './buffers';
+import type { EditorSettings, Jump } from './Editor';
 import { Dialog, Select, usePoll, useWorkspace } from './shared';
 
 const Editor = lazy(() => import('./Editor'));
+const DiffView = lazy(() => import('./Editor').then((m) => ({ default: m.DiffView })));
 
 interface RepoFile { path: string; sha: string; size: number }
 interface Tree { head: string; truncated: boolean; files: RepoFile[] }
@@ -121,7 +123,7 @@ const AddRepo: React.FC<{ onAdd: (r: WorkspaceRepo) => Promise<void>; onClose: (
   );
 };
 
-const Builds: React.FC<{ repo: WorkspaceRepo; hasWorkflow: boolean; onChanged: () => void; pulse: number; unsaved: boolean }> = ({ repo, hasWorkflow, onChanged, pulse, unsaved }) => {
+const Builds: React.FC<{ repo: WorkspaceRepo; hasWorkflow: boolean; onChanged: () => void; pulse: number; unsaved: boolean; paths: string[]; onOpen: (hit: { path: string; line: number; column: number }) => void }> = ({ repo, hasWorkflow, onChanged, pulse, unsaved, paths, onOpen }) => {
   const { tab } = useWorkspace();
   const { onError } = usePanel();
   const toast = useToast();
@@ -234,7 +236,11 @@ const Builds: React.FC<{ repo: WorkspaceRepo; hasWorkflow: boolean; onChanged: (
                         <div key={a.id} className="flex items-center gap-3 text-sm"><span className="flex-1 truncate text-muted">{a.name} <span className="text-dim text-xs">{bytes(a.size)}</span></span><Button size="sm" variant="primary" icon={<Download size={13} />} loading={getting === a.id} onClick={() => download(a.id)}>Download jar</Button></div>
                       ))}
                       {done && good && !d.artifacts.length && <p className="text-xs text-dim">This build didn't keep any files, or they've expired.</p>}
-                      {d.log && <pre className="max-h-72 overflow-auto p-3 rounded-xl bg-bg border border-line text-xs font-mono text-rose-200 whitespace-pre-wrap break-words">{d.log}</pre>}
+                      {d.log && <pre className="max-h-72 overflow-auto p-3 rounded-xl bg-bg border border-line text-xs font-mono text-rose-200 whitespace-pre-wrap break-words">{d.log.split('\n').map((line, i) => {
+                        const m = /([\w./-]+\.(?:java|kts?|ya?ml))[:(]+(\d+)(?:[:,]\s*(\d+))?/.exec(line);
+                        const path = m && paths.find((x) => m[1] === x || m[1].endsWith(`/${x}`) || x.endsWith(`/${m[1]}`));
+                        return <React.Fragment key={i}>{path ? <button onClick={() => onOpen({ path, line: Number(m![2]), column: Number(m![3]) || 1 })} className="text-left underline underline-offset-2 decoration-rose-300/40 hover:decoration-rose-200" title="Go to this line">{line}</button> : line}{'\n'}</React.Fragment>;
+                      })}</pre>}
                     </>
                   )}
                   <a href={r.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-xs text-dim hover:text-ink">Open on GitHub <ExternalLink size={11} /></a>
@@ -245,6 +251,127 @@ const Builds: React.FC<{ repo: WorkspaceRepo; hasWorkflow: boolean; onChanged: (
         })}
       </ul>
     </Card>
+  );
+};
+
+type Side = 'files' | 'search' | 'changes';
+interface Hit { path: string; line: number; column: number; text: string }
+
+const readSettings = (): EditorSettings => {
+  const base = { fontSize: 13, wrap: false, minimap: false };
+  try { return { ...base, ...JSON.parse(localStorage.getItem('code:settings') || '{}') }; } catch { return base; }
+};
+
+let cursor = { line: 1, column: 1, selected: 0 };
+const cursorWatchers = new Set<() => void>();
+const moveCursor = (line: number, column: number, selected: number) => {
+  cursor = { line, column, selected };
+  cursorWatchers.forEach((w) => w());
+};
+const watchCursor = (fn: () => void) => {
+  cursorWatchers.add(fn);
+  return () => { cursorWatchers.delete(fn); };
+};
+const CursorLabel: React.FC = () => {
+  const c = useSyncExternalStore(watchCursor, () => cursor);
+  return <span className="tabular-nums whitespace-nowrap">Ln {c.line}, Col {c.column}{c.selected ? ` (${c.selected} selected)` : ''}</span>;
+};
+
+const QuickOpen: React.FC<{ paths: string[]; recent: string[]; onPick: (path: string) => void; onClose: () => void }> = ({ paths, recent, onPick, onClose }) => {
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLUListElement>(null);
+  const shown = useMemo(() => {
+    const text = q.toLowerCase().replace(/\s+/g, '');
+    if (!text) return [...recent, ...paths.filter((p) => !recent.includes(p))].slice(0, 50);
+    const rank = (path: string) => {
+      const name = path.split('/').pop()!.toLowerCase();
+      const full = path.toLowerCase();
+      if (name.startsWith(text)) return 0;
+      if (name.includes(text)) return 1;
+      if (full.includes(text)) return 2;
+      let i = 0;
+      for (const ch of full) if (ch === text[i]) i++;
+      return i >= text.length ? 3 : 9;
+    };
+    return paths.map((p) => [rank(p), p] as const).filter(([r]) => r < 9).sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 50).map(([, p]) => p);
+  }, [q, paths, recent]);
+  useEffect(() => { list.current?.children[at]?.scrollIntoView({ block: 'nearest' }); }, [at]);
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (shown.length) setAt((n) => (n + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length);
+    } else if (e.key === 'Enter' && shown[at]) {
+      e.preventDefault();
+      onPick(shown[at]);
+    }
+  };
+  return (
+    <Dialog title="Open a file" onClose={onClose} wide>
+      <Input autoFocus value={q} onChange={(e) => { setQ(e.target.value); setAt(0); }} onKeyDown={onKey} placeholder="Type part of a file name" aria-label="File name" spellCheck={false} />
+      <ul ref={list} className="mt-3 max-h-[50vh] overflow-y-auto">
+        {shown.map((p, i) => (
+          <li key={p}><button onMouseMove={() => setAt(i)} onClick={() => onPick(p)} className={`w-full flex items-baseline gap-3 px-3 py-2 rounded-lg text-left text-sm ${i === at ? 'bg-white/[0.07]' : ''}`}><span className="text-ink shrink-0">{p.split('/').pop()}</span><span className="text-xs text-dim truncate">{p.split('/').slice(0, -1).join('/')}</span></button></li>
+        ))}
+        {!shown.length && <li className="py-6 text-center text-sm text-dim">No file matches that.</li>}
+      </ul>
+    </Dialog>
+  );
+};
+
+const SearchPanel: React.FC<{ repo: string; head: string; focus: number; edits: OpenFile[]; onOpen: (hit: Hit) => void }> = ({ repo, head, focus, edits, onOpen }) => {
+  const { onError } = usePanel();
+  const [q, setQ] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [hits, setHits] = useState<{ q: string; matchCase: boolean; list: Hit[]; more: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); input.current?.select(); }, [focus]);
+
+  const run = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (q.trim().length < 2) return;
+    setBusy(true);
+    try {
+      const r = await call<{ results: Hit[]; more: boolean }>('search', { repo, head, text: q, matchCase });
+      setHits({ q, matchCase, list: r.results, more: r.more });
+    } catch (err) {
+      onError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const groups = useMemo(() => {
+    if (!hits) return [];
+    const needle = hits.matchCase ? hits.q : hits.q.toLowerCase();
+    const mine = edits.filter((f) => !f.deleted).flatMap((f) => f.value.split('\n').flatMap((text, i) => {
+      const column = (hits.matchCase ? text : text.toLowerCase()).indexOf(needle);
+      return column < 0 ? [] : [{ path: f.path, line: i + 1, column: column + 1, text: text.slice(Math.max(0, column - 60), column + 200).trimEnd() }];
+    }));
+    const changedPaths = new Set(edits.map((f) => f.path));
+    const map = new Map<string, Hit[]>();
+    [...mine, ...hits.list.filter((h) => !changedPaths.has(h.path))].forEach((h) => map.set(h.path, [...(map.get(h.path) || []), h]));
+    return [...map.entries()];
+  }, [hits, edits]);
+  const total = groups.reduce((n, [, l]) => n + l.length, 0);
+
+  return (
+    <>
+      <form onSubmit={run} className="p-2.5 border-b border-line flex items-center gap-1">
+        <Input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search all files, press Enter" aria-label="Search all files" className="!py-1.5 text-xs" spellCheck={false} />
+        <button type="button" aria-pressed={matchCase} title="Match case" onClick={() => setMatchCase(!matchCase)} className={`w-8 h-8 shrink-0 rounded-lg text-xs font-mono ${matchCase ? 'bg-raised text-ink' : 'text-dim hover:text-ink'}`}>Aa</button>
+      </form>
+      <div className="flex-1 overflow-y-auto min-h-[200px] pb-2">
+        {busy ? <p className="p-4 text-xs text-dim flex items-center gap-2"><Loader2 size={12} className="animate-spin" /> Searching…</p> : hits && <p className="px-4 py-2 text-xs text-dim">{total ? `${total}${hits.more ? '+' : ''} lines in ${groups.length} files` : 'Nothing found.'}</p>}
+        {!busy && groups.map(([path, list]) => (
+          <div key={path} className="mb-2">
+            <p className="px-3 py-1 text-xs text-muted truncate" title={path}>{path.split('/').pop()} <span className="text-dim">{path.split('/').slice(0, -1).join('/')}</span></p>
+            {list.map((h) => <button key={h.line} onClick={() => onOpen(h)} className="w-full flex gap-2 pl-4 pr-2 py-0.5 text-left text-xs font-mono hover:bg-white/[0.04]"><span className="text-dim tabular-nums shrink-0 w-7 text-right">{h.line}</span><span className="text-muted truncate">{h.text.trimStart()}</span></button>)}
+          </div>
+        ))}
+      </div>
+    </>
   );
 };
 
@@ -277,8 +404,8 @@ function nest(paths: string[]): Node[] {
   return tidy(root).children!;
 }
 
-const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
-  const { ws, save } = useWorkspace();
+const Repo: React.FC<{ repo: WorkspaceRepo; full: boolean; setFull: (full: boolean) => void; onPick: (name: string) => void }> = ({ repo, full, setFull, onPick }) => {
+  const { ws, save, tab } = useWorkspace();
   const { onError } = usePanel();
   const toast = useToast();
   const target = { repo: repo.name, branch: repo.branch };
@@ -293,6 +420,16 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
   const [ask, setAsk] = useState<{ kind: 'new' | 'rename'; path: string } | { kind: 'commit' } | null>(null);
   const [answer, setAnswer] = useState('');
   const [pulse, setPulse] = useState(0);
+  const [side, setSide] = useState<Side>('files');
+  const [searchFocus, setSearchFocus] = useState(0);
+  const [showSide, setShowSide] = useState(true);
+  const [showBuilds, setShowBuilds] = useState(false);
+  const [quick, setQuick] = useState(false);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [settings, setSettings] = useState(readSettings);
+  const [width, setWidth] = useState(280);
+  const [jump, setJump] = useState<Jump | null>(null);
+  const [diff, setDiff] = useState<{ path: string; before: string; after: string } | null>(null);
   const treeRef = useRef<Tree | null>(null);
   treeRef.current = tree;
 
@@ -336,8 +473,11 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
     return { path, original: text, value: text, ref: entry.sha, bom, open: true };
   };
 
-  const openFile = async (path: string) => {
+  const openFile = async (path: string, at?: { line: number; column: number }) => {
     if (busy) return;
+    setDiff(null);
+    setRecent((list) => [path, ...list.filter((x) => x !== path)].slice(0, 12));
+    if (at) setJump({ path, line: at.line, column: at.column, key: Date.now() });
     const existing = getScope(scope).files.find((f) => f.path === path);
     if (existing?.deleted) return;
     if (existing) { buffers.patch(scope, path, { open: true }); return buffers.focus(scope, path); }
@@ -431,6 +571,8 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
       else load();
       setAsk(null);
       setPulse((n) => n + 1);
+      setDiff(null);
+      if (full) setShowBuilds(true);
       toast(`Committed ${sent.length} file${sent.length === 1 ? '' : 's'} to ${repo.branch}`);
     } catch (err) {
       onError(err);
@@ -440,6 +582,70 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
   };
 
   const switchBranch = (branch: string) => save({ repos: ws.repos.map((r) => (r.name === repo.name ? { ...r, branch } : r)) });
+  const configure = (p: Partial<EditorSettings>) => {
+    const next = { ...settings, ...p };
+    setSettings(next);
+    try { localStorage.setItem('code:settings', JSON.stringify(next)); } catch {}
+  };
+
+  const openDiff = async (f: OpenFile) => {
+    if (!f.deleted) return setDiff({ path: f.path, before: f.original || '', after: f.value });
+    try {
+      const { content } = await call<{ content: string }>('blob', { repo: repo.name, sha: f.ref });
+      setDiff({ path: f.path, before: content, after: '' });
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const livePaths = useMemo(() => {
+    const gone = new Set(edits.filter((f) => f.deleted).map((f) => f.path));
+    return [...new Set([...(tree?.files.map((f) => f.path) || []), ...edits.map((f) => f.path)])].filter((x) => !gone.has(x));
+  }, [tree, edits]);
+  const pathKey = livePaths.join('\n');
+  const classes = useMemo(() => pathKey.split('\n').flatMap((path) => {
+    const m = /(?:^|\/)src\/[^/]+\/(?:java|kotlin)\/(.+)\/([A-Z]\w*)\.(?:java|kt)$/.exec(path);
+    return m ? [{ name: m[2], pkg: m[1].replace(/\//g, '.') }] : [];
+  }), [pathKey]);
+
+  const openClass = (name: string) => {
+    const found = livePaths.find((x) => new RegExp(`(^|/)${name}\\.(java|kt)$`).test(x));
+    if (found) openFile(found);
+    else toast(`${name} isn't a file in this project`, 'info');
+  };
+
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e) => {
+    if (tab !== 'code' || !(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('[role=dialog]')) return;
+    const key = e.key.toLowerCase();
+    const run = (fn: () => void) => { e.preventDefault(); e.stopPropagation(); fn(); };
+    if (key === 'p' && !e.shiftKey) run(() => setQuick(true));
+    else if (key === 'f' && e.shiftKey) run(() => { setShowSide(true); setSide('search'); setSearchFocus((n) => n + 1); });
+    else if (key === 'b' && !e.shiftKey && full) run(() => setShowSide((v) => !v));
+    else if (key === 'j' && !e.shiftKey && full) run(() => setShowBuilds((v) => !v));
+    else if (key === 'enter' && e.shiftKey) run(() => setFull(!full));
+    else if (key === 's' && !e.shiftKey) run(() => startCommit());
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+
+  const dragSide = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const from = e.clientX - width;
+    const move = (m: PointerEvent) => setWidth(Math.max(200, Math.min(620, m.clientX - from)));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.userSelect = '';
+    };
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   const startCommit = () => { if (edits.length) { setAnswer(''); setAsk({ kind: 'commit' }); } };
 
   const render = (list: Node[], depth: number): React.ReactNode =>
@@ -474,52 +680,103 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
     });
 
   return (
-    <div className="space-y-3">
-      <div className="grid lg:grid-cols-[280px_1fr] gap-3">
-        <Card className={`overflow-hidden flex-col lg:h-[70vh] ${file ? 'hidden lg:flex' : 'flex'}`}>
-          <div className="p-2.5 border-b border-line space-y-2">
-            <Select value={repo.branch} onChange={(e) => switchBranch(e.target.value)} aria-label="Branch" className="w-full !py-1.5 text-xs">{branches.map((b) => <option key={b}>{b}</option>)}</Select>
-            <div className="flex items-center gap-1">
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a file" aria-label="Find a file" className="!py-1.5 text-xs" />
+    <div className={full ? 'fixed inset-0 z-[52] !m-0 bg-bg flex flex-col' : 'space-y-3'}>
+      <div className={`flex flex-wrap items-center gap-1.5 ${full ? 'px-3 py-2 border-b border-line' : ''}`}>
+        {full && <><span className="font-serif text-lg mr-2 hidden sm:inline">{ws.name}</span><Select value={repo.name} onChange={(e) => onPick(e.target.value)} aria-label="Plugin" className="!py-1.5 text-xs">{ws.repos.map((x) => <option key={x.name} value={x.name}>{x.name.split('/')[1]}</option>)}</Select></>}
+        <Select value={repo.branch} onChange={(e) => switchBranch(e.target.value)} aria-label="Branch" className="!py-1.5 text-xs">{branches.map((b) => <option key={b}>{b}</option>)}</Select>
+        <button onClick={() => setQuick(true)} className="flex-1 min-w-[130px] max-w-md flex items-center gap-2 px-3 py-1.5 rounded-xl border border-line bg-bg text-xs text-dim hover:text-ink hover:border-white/20 transition-colors"><FileSearch size={13} /><span className="truncate">Open a file</span><kbd className="ml-auto font-sans hidden sm:inline">Ctrl P</kbd></button>
+        <span className="ml-auto flex items-center gap-1">
+          {full && <span className="hidden lg:flex"><IconButton label="Side panel (Ctrl B)" aria-pressed={showSide} onClick={() => setShowSide(!showSide)}><PanelLeft size={15} className={showSide ? 'text-ink' : ''} /></IconButton></span>}
+          {full && <IconButton label="Builds (Ctrl J)" aria-pressed={showBuilds} onClick={() => setShowBuilds(!showBuilds)}><PanelBottom size={15} className={showBuilds ? 'text-ink' : ''} /></IconButton>}
+          <Button size="sm" variant="primary" icon={<GitCommitHorizontal size={14} />} disabled={!edits.length} onClick={startCommit}>{edits.length ? `Commit ${edits.length} change${edits.length === 1 ? '' : 's'}` : 'No changes'}</Button>
+          <Button size="sm" icon={full ? <Minimize2 size={13} /> : <Maximize2 size={13} />} title="Ctrl Shift Enter" onClick={() => setFull(!full)}>{full ? 'Exit' : 'Full screen'}</Button>
+        </span>
+      </div>
+
+      <div style={{ '--cols': full && !showSide ? '1fr' : `${width}px 1fr` } as React.CSSProperties} className={`grid lg:[grid-template-columns:var(--cols)] ${full ? 'flex-1 min-h-0 [grid-template-rows:minmax(0,1fr)]' : 'gap-3'}`}>
+        <Card className={`relative overflow-hidden flex-col ${full ? 'min-h-0 !rounded-none !border-0 !border-r' : 'lg:h-[70vh]'} ${file || diff ? 'hidden' : 'flex'} ${full && !showSide ? 'lg:hidden' : 'lg:flex'}`}>
+          <div role="tablist" aria-label="Side panel" className="flex border-b border-line text-xs">
+            {([['files', 'Files'], ['search', 'Search'], ['changes', 'Changes']] as const).map(([k, label]) => (
+              <button key={k} role="tab" aria-selected={side === k} onClick={() => { setSide(k); if (k === 'search') setSearchFocus((n) => n + 1); }} className={`flex-1 py-2.5 border-b -mb-px transition-colors ${side === k ? 'text-ink border-ink' : 'text-dim border-transparent hover:text-ink'}`}>{label}{k === 'changes' && edits.length > 0 && <span className="ml-1.5 text-amber-200">{edits.length}</span>}</button>
+            ))}
+          </div>
+          <div className={`flex-1 min-h-0 flex-col ${side === 'files' ? 'flex' : 'hidden'}`}>
+            <div className="p-2.5 border-b border-line flex items-center gap-1">
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter files" aria-label="Find a file" className="!py-1.5 text-xs" />
               <IconButton label="New file" onClick={() => { setAnswer(active?.includes('/') ? active.slice(0, active.lastIndexOf('/') + 1) : ''); setAsk({ kind: 'new', path: '' }); }}><FilePlus size={14} /></IconButton>
               <IconButton label="Reload from GitHub" onClick={load}><RefreshCw size={13} /></IconButton>
             </div>
-          </div>
-          <div className="flex-1 overflow-y-auto py-1.5 min-h-[200px]">
+            <div className="flex-1 overflow-y-auto py-1.5 min-h-[200px]">
             {error ? <p className="p-4 text-sm text-muted">{error}</p> : !tree ? <div className="p-3 space-y-2">{[0, 1, 2, 3].map((i) => <div key={i} className="h-6 rounded bg-raised animate-pulse" />)}</div> : <ul>{render(nodes, 0)}</ul>}
             {tree?.truncated && <p className="p-3 text-xs text-dim">This repository is huge, so GitHub only listed part of it.</p>}
+            </div>
           </div>
-          <div className="p-2.5 border-t border-line">
-            <Button variant="primary" className="w-full" icon={<GitCommitHorizontal size={15} />} disabled={!edits.length} onClick={startCommit}>{edits.length ? `Commit ${edits.length} change${edits.length === 1 ? '' : 's'}` : 'No changes'}</Button>
+          <div className={`flex-1 min-h-0 flex-col ${side === 'search' ? 'flex' : 'hidden'}`}>
+            {tree && <SearchPanel repo={repo.name} head={tree.head} focus={side === 'search' ? searchFocus : 0} edits={edits} onOpen={(h) => openFile(h.path, h)} />}
           </div>
+          {side === 'changes' && (
+            <ul className="flex-1 overflow-y-auto py-1.5 min-h-[200px]">
+              {edits.map((f) => (
+                <li key={f.path} className={`flex items-center pr-1 ${diff?.path === f.path ? 'bg-white/[0.06]' : 'hover:bg-white/[0.03]'}`}>
+                  <button onClick={() => openDiff(f)} className="flex-1 min-w-0 px-3 py-1.5 text-left" title={f.path}><span className={`block text-[13px] truncate ${f.deleted ? 'line-through text-dim' : 'text-ink'}`}>{f.path.split('/').pop()}</span><span className="block text-xs text-dim truncate">{f.deleted ? 'deleted' : f.original === null ? 'new' : 'edited'} · {f.path.split('/').slice(0, -1).join('/') || '/'}</span></button>
+                  <ConfirmButton small label={`Undo changes to ${f.path}`} icon={<Undo2 size={13} />} confirmLabel="Undo?" onConfirm={() => { undo(f.path); if (diff?.path === f.path) setDiff(null); }} />
+                </li>
+              ))}
+              {!edits.length && <li className="px-4 py-8 text-center text-sm text-dim">Nothing changed yet. Your edits show here before you commit.</li>}
+            </ul>
+          )}
+          <div onPointerDown={dragSide} onDoubleClick={() => setWidth(280)} className="hidden lg:block absolute inset-y-0 right-0 w-1.5 cursor-col-resize hover:bg-white/10" aria-hidden="true" />
         </Card>
 
-        <Card className={`overflow-hidden flex-col h-[70vh] ${file ? 'flex' : 'hidden lg:flex'}`}>
-          {file ? (
-            <>
-              <div className="flex border-b border-line">
-                <button onClick={() => buffers.focus(scope, null)} className="lg:hidden p-3 text-muted" aria-label="Back to files"><ArrowLeft size={16} /></button>
-                <div role="tablist" className="flex overflow-x-auto no-scrollbar">
-                  {tabs.map((f) => (
-                    <div key={f.path} className={`shrink-0 flex items-center border-r border-line text-xs ${f.path === active ? 'text-ink bg-white/[0.05]' : 'text-muted'}`}>
-                      <button role="tab" aria-selected={f.path === active} title={f.path} onClick={() => buffers.focus(scope, f.path)} className="pl-3.5 py-3 flex items-center gap-2">{f.path.split('/').pop()}{changed(f) && <span className="w-1.5 h-1.5 rounded-full bg-amber-300" />}</button>
-                      <button onClick={() => close(f.path)} className="px-2.5 py-3 text-dim hover:text-ink" aria-label={`Close ${f.path}`}><X size={12} /></button>
-                    </div>
-                  ))}
-                </div>
+        <Card className={`overflow-hidden flex-col min-w-0 ${full ? 'min-h-0 !rounded-none !border-0' : 'h-[70vh]'} ${file || diff ? 'flex' : 'hidden lg:flex'}`}>
+          {(file || diff) && (
+            <div className="flex border-b border-line">
+              <button onClick={() => { setDiff(null); buffers.focus(scope, null); }} className="lg:hidden p-3 text-muted" aria-label="Back to files"><ArrowLeft size={16} /></button>
+              <div role="tablist" aria-label="Open files" className="flex overflow-x-auto no-scrollbar">
+                {tabs.map((f) => (
+                  <div key={f.path} onAuxClick={(e) => { if (e.button === 1) close(f.path); }} className={`shrink-0 flex items-center border-r border-line text-xs ${f.path === active && !diff ? 'text-ink bg-white/[0.05]' : 'text-muted'}`}>
+                    <button role="tab" aria-selected={f.path === active && !diff} title={f.path} onClick={() => { setDiff(null); buffers.focus(scope, f.path); }} className="pl-3.5 py-2.5 flex items-center gap-2">{f.path.split('/').pop()}{changed(f) && <span className="w-1.5 h-1.5 rounded-full bg-amber-300" />}</button>
+                    <button onClick={() => close(f.path)} className="px-2.5 py-2.5 text-dim hover:text-ink" aria-label={`Close ${f.path}`}><X size={12} /></button>
+                  </div>
+                ))}
+                {diff && <div className="shrink-0 flex items-center border-r border-line text-xs text-ink bg-white/[0.05]"><span className="pl-3.5 py-2.5">{diff.path.split('/').pop()} <span className="text-dim">changes</span></span><button onClick={() => setDiff(null)} className="px-2.5 py-2.5 text-dim hover:text-ink" aria-label="Close changes"><X size={12} /></button></div>}
               </div>
-              <div className="relative flex-1 min-h-0">
-                <Suspense fallback={<div className="p-6 text-sm text-dim">Loading the editor…</div>}>
-                  <Editor scope={scope} path={file.path} value={file.value} open={tabs.map((f) => f.path)} onChange={(p, value) => buffers.patch(scope, p, { value })} onSave={startCommit} />
-                </Suspense>
-              </div>
-              <p className="px-4 py-2 border-t border-line text-xs text-dim font-mono truncate">{file.path}</p>
-            </>
-          ) : <div className="m-auto text-center px-6"><p className="text-sm text-muted">Pick a file to start editing</p><p className="mt-1 text-xs text-dim">Edits stay here until you commit them. Ctrl + S opens the commit box.</p></div>}
+            </div>
+          )}
+          <div className={`relative flex-1 min-h-0 ${file || diff ? '' : 'hidden'}`}>
+            <Suspense fallback={<div className="p-6 text-sm text-dim">Loading the editor…</div>}>
+              {file && <Editor scope={scope} path={file.path} value={file.value} open={tabs.map((f) => f.path)} settings={settings} classes={classes} jump={jump} onJumped={() => setJump(null)} onChange={(p, value) => buffers.patch(scope, p, { value })} onSave={startCommit} onCursor={moveCursor} onOpenClass={openClass} />}
+              {diff && <div className="absolute inset-0 z-10 bg-surface"><DiffView path={diff.path} before={diff.before} after={diff.after} fontSize={settings.fontSize} /></div>}
+            </Suspense>
+          </div>
+          {file || diff ? (
+            <div className="flex items-center gap-3 pl-4 pr-2 py-1 border-t border-line text-xs text-dim">
+              <span className="font-mono truncate flex-1" title={diff?.path || file?.path}>{(diff?.path || file!.path).split('/').join(' › ')}</span>
+              {!diff && <CursorLabel />}
+              <span className="flex shrink-0">
+                <IconButton label="Smaller text" disabled={settings.fontSize <= 10} onClick={() => configure({ fontSize: settings.fontSize - 1 })} className="!w-7 !h-7"><AArrowDown size={14} /></IconButton>
+                <IconButton label="Bigger text" disabled={settings.fontSize >= 24} onClick={() => configure({ fontSize: settings.fontSize + 1 })} className="!w-7 !h-7"><AArrowUp size={14} /></IconButton>
+                <IconButton label="Wrap long lines" aria-pressed={settings.wrap} onClick={() => configure({ wrap: !settings.wrap })} className="!w-7 !h-7"><WrapText size={13} className={settings.wrap ? 'text-ink' : ''} /></IconButton>
+                <IconButton label="Minimap" aria-pressed={settings.minimap} onClick={() => configure({ minimap: !settings.minimap })} className="!w-7 !h-7"><MapIcon size={13} className={settings.minimap ? 'text-ink' : ''} /></IconButton>
+              </span>
+            </div>
+          ) : (
+            <div className="m-auto text-center px-6">
+              <p className="text-sm text-muted">Pick a file to start editing</p>
+              <dl className="mt-5 grid grid-cols-[auto_auto] gap-x-6 gap-y-2 text-xs text-left">
+                {[['Open a file', 'Ctrl P'], ['Search all files', 'Ctrl Shift F'], ['Go to a method', 'Ctrl Shift O'], ['Open the class under the cursor', 'F12'], ['All editor commands', 'F1'], ['Commit', 'Ctrl S'], ['Full screen', 'Ctrl Shift Enter']].map(([what, k]) => <React.Fragment key={k}><dt className="text-dim">{what}</dt><dd className="text-muted">{k}</dd></React.Fragment>)}
+              </dl>
+            </div>
+          )}
         </Card>
       </div>
 
-      {tree && <Builds repo={repo} hasWorkflow={tree.files.some((f) => /^\.github\/workflows\/.+\.ya?ml$/.test(f.path))} onChanged={() => { load(); setPulse((n) => n + 1); }} pulse={pulse} unsaved={edits.length > 0} />}
+      {tree && (
+        <div className={full ? (showBuilds ? 'max-h-[38vh] overflow-y-auto border-t border-line p-2 shrink-0' : 'hidden') : ''}>
+          <Builds repo={repo} hasWorkflow={tree.files.some((f) => /^\.github\/workflows\/.+\.ya?ml$/.test(f.path))} onChanged={() => { load(); setPulse((n) => n + 1); }} pulse={pulse} unsaved={edits.length > 0} paths={livePaths} onOpen={(h) => openFile(h.path, h)} />
+        </div>
+      )}
+      {quick && <QuickOpen paths={livePaths} recent={recent.filter((x) => livePaths.includes(x))} onClose={() => setQuick(false)} onPick={(path) => { setQuick(false); openFile(path); }} />}
 
       {ask && ask.kind !== 'commit' && (
         <Dialog title={ask.kind === 'new' ? 'New file' : 'Rename or move'} onClose={() => setAsk(null)} wide>
@@ -545,14 +802,22 @@ const Repo: React.FC<{ repo: WorkspaceRepo }> = ({ repo }) => {
 };
 
 export const CodeTab: React.FC = () => {
-  const { ws, save } = useWorkspace();
+  const { ws, save, tab } = useWorkspace();
   const { onError } = usePanel();
+  const [full, setFull] = useState(false);
   const [account, setAccount] = useState<{ connected: boolean; login?: string } | null>(null);
   const [adding, setAdding] = useState(false);
   const [current, setCurrent] = useState('');
   const repo = ws.repos.find((r) => r.name === current) || ws.repos[0];
 
   useEffect(() => { call('github').then(setAccount).catch(onError); }, [onError]);
+
+  const locked = full && tab === 'code' && !!repo;
+  useEffect(() => {
+    if (!locked) return;
+    document.documentElement.style.overflow = 'hidden';
+    return () => { document.documentElement.style.overflow = ''; };
+  }, [locked]);
 
   if (!account) return <div className="h-64 rounded-2xl bg-surface animate-pulse" />;
   if (!account.connected) return <Connect onDone={(login) => setAccount({ connected: true, login })} />;
@@ -574,7 +839,7 @@ export const CodeTab: React.FC = () => {
           <ConfirmButton small label="Disconnect GitHub" icon={<X size={13} />} confirmLabel="Disconnect GitHub?" onConfirm={() => call('githubDisconnect').then(() => setAccount({ connected: false })).catch(onError)} />
         </span>
       </div>
-      {repo ? <Repo key={`${repo.name}@${repo.branch}`} repo={repo} /> : (
+      {repo ? <Repo key={`${repo.name}@${repo.branch}`} repo={repo} full={full} setFull={setFull} onPick={setCurrent} /> : (
         <div className="py-16 px-6 text-center rounded-2xl border border-dashed border-white/10">
           <p className="text-ink">No plugins here yet</p>
           <p className="mt-1 text-sm text-dim max-w-md mx-auto">Bring in a Java or Kotlin plugin from GitHub, or start a fresh one that already builds.</p>

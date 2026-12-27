@@ -53,6 +53,7 @@ const actions = {
   branches: repo(async (t, b) => ({ branches: await github.branches(t, b.repo) })),
   tree: repo((t, b) => github.tree(t, b.repo, b.branch)),
   blob: repo(async (t, b) => ({ content: await github.blob(t, b.repo, b.sha) })),
+  search: repo((t, b) => github.search(t, b.repo, b.head, b.text, b.matchCase)),
   commit: repo(async (t, b) => ({ sha: await github.commit(t, b.repo, b.branch, b.base, b.message, b.changes) })),
   createPlugin: repo(async (t, b) => ({ repo: await github.createPlugin(t, b) })),
   addWorkflow: repo(async (t, b) => ({ sha: await github.addWorkflow(t, b.repo, b.branch, b.java) })),

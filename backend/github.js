@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import { HttpError, getJSON, setJSON, one, str } from '../api/_lib.js';
 import { decrypt, encrypt } from './secrets.js';
 import { pluginFiles, workflow } from './template.js';
@@ -40,6 +41,10 @@ async function gh(token, path, { method = 'GET', json, as = 'json', timeout = 30
     throw error;
   }
   if (as === 'text') return res.text();
+  if (as === 'buffer') {
+    if (Number(res.headers.get('content-length')) > 60_000_000) throw new HttpError(413, 'This repository is too big to search here.');
+    return Buffer.from(await res.arrayBuffer());
+  }
   if (as === 'none' || res.status === 204) return null;
   return res.json();
 }
@@ -190,4 +195,56 @@ export async function artifactUrl(t, repo, id) {
   const url = await gh(t, `${repoPath(repo)}/actions/artifacts/${Number(id)}/zip`, { as: 'location' });
   if (!url) throw new HttpError(502, "GitHub didn't give a download link. Try again.");
   return url;
+}
+
+const sources = new Map();
+
+function untar(buf) {
+  const files = [];
+  const text = (at, length) => buf.toString('utf8', at, at + length).replace(/\0[\s\S]*$/, '');
+  let longName = '';
+  for (let at = 0; at + 512 <= buf.length && buf[at];) {
+    const size = parseInt(text(at + 124, 12).trim(), 8) || 0;
+    const type = String.fromCharCode(buf[at + 156]);
+    const body = buf.subarray(at + 512, at + 512 + size);
+    if (type === 'x') longName = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(body.toString('utf8'))?.[1] || '';
+    else if (type !== 'g') {
+      const prefix = text(at + 345, 155);
+      const name = longName || (prefix ? `${prefix}/${text(at, 100)}` : text(at, 100));
+      longName = '';
+      if ((type === '0' || type === '\0') && size <= 1_000_000 && !body.includes(0)) files.push({ path: name.slice(name.indexOf('/') + 1), text: body.toString('utf8') });
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
+}
+
+export async function search(t, repo, sha, text, matchCase) {
+  const query = str(text, 200);
+  if (query.trim().length < 2) throw new HttpError(400, 'Type at least 2 characters.');
+  if (!/^[0-9a-f]{40,64}$/.test(String(sha))) throw new HttpError(400, 'Reload the files first.');
+  const key = `${repo}@${sha}`;
+  if (!sources.has(key)) {
+    const packed = await gh(t, `${repoPath(repo)}/tarball/${sha}`, { as: 'buffer', timeout: 60000 });
+    let files;
+    try {
+      files = untar(gunzipSync(packed, { maxOutputLength: 200_000_000 }));
+    } catch {
+      throw new HttpError(413, 'This repository is too big to search here.');
+    }
+    if (sources.size >= 3) sources.delete(sources.keys().next().value);
+    sources.set(key, files);
+  }
+  const needle = matchCase ? query : query.toLowerCase();
+  const results = [];
+  for (const file of sources.get(key)) {
+    const lines = file.text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const column = (matchCase ? lines[i] : lines[i].toLowerCase()).indexOf(needle);
+      if (column < 0) continue;
+      results.push({ path: file.path, line: i + 1, column: column + 1, text: lines[i].slice(Math.max(0, column - 60), column + 200).trimEnd() });
+      if (results.length >= 500) return { results, more: true };
+    }
+  }
+  return { results, more: false };
 }
